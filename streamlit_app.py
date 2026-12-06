@@ -12,11 +12,10 @@ from firebase_admin import credentials, db
 # Налаштування сторінки
 st.set_page_config(
     page_title="Precious Metals Dashboard",
-    page_icon="📊",
     layout="wide"
 )
 
-st.title("📊 Precious Metals Dashboard")
+st.title("Precious Metals Dashboard")
 st.caption("Інформаційна панель аналізу цін на дорогоцінні метали")
 
 
