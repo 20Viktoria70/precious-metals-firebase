@@ -113,6 +113,7 @@ def to_number(value):
 # 5. ЗАВАНТАЖЕННЯ ДАНИХ JOHNSON MATTHEY
 # ============================================================
 
+
 def download_jm_metals(start_date, end_date):
 
     print("Завантаження даних Johnson Matthey...")
@@ -131,19 +132,20 @@ def download_jm_metals(start_date, end_date):
         timeout=60
     )
 
-   response.raise_for_status()
+    response.raise_for_status()
 
-print("Johnson Matthey status:", response.status_code)
+    # Діагностична інформація
+    print("Johnson Matthey status:", response.status_code)
 
-print(
-    "Johnson Matthey content-type:",
-    response.headers.get("Content-Type")
-)
+    print(
+        "Johnson Matthey content-type:",
+        response.headers.get("Content-Type")
+    )
 
-print(
-    "Johnson Matthey response:",
-    repr(response.text[:1000])
-)
+    print(
+        "Johnson Matthey response:",
+        repr(response.text[:1000])
+    )
 
     try:
         result = response.json()
@@ -192,6 +194,7 @@ print(
     print("Johnson Matthey:", len(df), "записів")
 
     return df
+
 
 
 # ============================================================
