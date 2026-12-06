@@ -1,3 +1,4 @@
+
 # ============================================================
 # ЛАБОРАТОРНА РОБОТА №3
 # Автоматичне оновлення цін дорогоцінних металів у Firebase
@@ -132,12 +133,24 @@ def download_jm_metals(start_date, end_date):
 
     response.raise_for_status()
 
+    # Діагностика відповіді сервера
+    print("Johnson Matthey status:", response.status_code)
+    print(
+        "Johnson Matthey content-type:",
+        response.headers.get("Content-Type")
+    )
+    print(
+        "Johnson Matthey response:",
+        repr(response.text[:1000])
+    )
+
     try:
         result = response.json()
+
     except ValueError:
         raise ValueError(
-            "Johnson Matthey повернув не JSON: "
-            + response.text[:300]
+            "Johnson Matthey повернув не JSON. "
+            "Перевірте діагностичну інформацію вище."
         )
 
     if not isinstance(result, dict) or "url" not in result:
@@ -208,6 +221,7 @@ def download_kitco(start_date, end_date):
 
         try:
             year_data = response.json()
+
         except ValueError:
             raise ValueError(
                 "Kitco повернув не JSON: "
@@ -221,19 +235,16 @@ def download_kitco(start_date, end_date):
 
         raw_data = year_data.get("data", [])
 
-        # Іноді дані можуть бути JSON-рядком.
-
         if isinstance(raw_data, str):
 
             try:
                 raw_data = json.loads(raw_data)
+
             except ValueError:
                 raise ValueError(
                     "Kitco повернув текст замість списку даних: "
                     + raw_data[:300]
                 )
-
-        # Обробка списку або словника.
 
         if isinstance(raw_data, dict):
 
@@ -355,6 +366,7 @@ def download_yahoo_metals(start_date, end_date):
     df = result[0]
 
     for temp in result[1:]:
+
         df = df.merge(
             temp,
             on="Date",
@@ -417,6 +429,7 @@ def download_economic_indices(start_date, end_date):
     df = result[0]
 
     for temp in result[1:]:
+
         df = df.merge(
             temp,
             on="Date",
@@ -507,8 +520,6 @@ except Exception as error:
     print("Причина:", error)
 
 
-# Перевірка наявності даних
-
 if not source_frames:
     raise RuntimeError(
         "Не вдалося завантажити дані з жодного джерела."
@@ -553,7 +564,7 @@ def get_column(df, name):
     )
 
 
-# Золото: Kitco, потім Yahoo Finance.
+# Золото
 
 df_all["Gold"] = get_column(
     df_all, "Gold_Kitco"
@@ -562,7 +573,7 @@ df_all["Gold"] = get_column(
 )
 
 
-# Срібло: Kitco, потім Yahoo Finance.
+# Срібло
 
 df_all["Silver"] = get_column(
     df_all, "Silver_Kitco"
@@ -571,7 +582,7 @@ df_all["Silver"] = get_column(
 )
 
 
-# Платина та паладій: Johnson Matthey, потім Kitco.
+# Платина та паладій
 
 for metal in ["Platinum", "Palladium"]:
 
@@ -582,7 +593,7 @@ for metal in ["Platinum", "Palladium"]:
     )
 
 
-# Інші метали: Johnson Matthey.
+# Родій, іридій, рутеній
 
 for metal in ["Rhodium", "Iridium", "Ruthenium"]:
 
@@ -591,7 +602,7 @@ for metal in ["Rhodium", "Iridium", "Ruthenium"]:
     )
 
 
-# Перевірка всіх необхідних показників.
+# Перевірка показників
 
 for indicator in INDICATORS:
 
@@ -635,9 +646,6 @@ for _, row in df_final.iterrows():
     if daily_data:
 
         date_key = row["Date"]
-
-        # Оновлюємо лише наявні значення.
-        # Старі показники та дати не видаляються.
 
         historical_ref.child(date_key).update(
             daily_data
