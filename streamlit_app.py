@@ -97,15 +97,6 @@ except Exception as error:
     st.stop()
 
 
-# Перевірка найбільших значень Gold
-if "Gold" in df.columns:
-    st.subheader("Перевірка історичних даних Gold")
-
-    top_gold = df[["Date", "Gold"]].dropna()
-    top_gold = top_gold.nlargest(10, "Gold")
-
-    st.dataframe(top_gold, use_container_width=True)
-
 
 # Бокова панель
 st.sidebar.header("Налаштування")
