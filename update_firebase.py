@@ -131,18 +131,19 @@ def download_jm_metals(start_date, end_date):
         timeout=60
     )
 
-    response.raise_for_status()
+   response.raise_for_status()
 
-    # Діагностика відповіді сервера
-    print("Johnson Matthey status:", response.status_code)
-    print(
-        "Johnson Matthey content-type:",
-        response.headers.get("Content-Type")
-    )
-    print(
-        "Johnson Matthey response:",
-        repr(response.text[:1000])
-    )
+print("Johnson Matthey status:", response.status_code)
+
+print(
+    "Johnson Matthey content-type:",
+    response.headers.get("Content-Type")
+)
+
+print(
+    "Johnson Matthey response:",
+    repr(response.text[:1000])
+)
 
     try:
         result = response.json()
