@@ -166,7 +166,14 @@ else:
         value_name="Price"
     )
 
-    chart_df = chart_df.dropna(subset=["Price"])
+  chart_df = chart_df.dropna(subset=["Price"])
+
+# Виключення аномальних значень Gold з графіка
+chart_df.loc[
+    (chart_df["Metal"] == "Gold") &
+    (chart_df["Price"] > 10000),
+    "Price"
+] = None
 
     if chart_df.empty:
         st.warning("За обраний період немає даних.")
