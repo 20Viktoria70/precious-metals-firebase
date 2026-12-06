@@ -141,6 +141,7 @@ days_count = st.sidebar.slider(
 )
 
 
+
 # Графік цін
 st.subheader("Динаміка цін на дорогоцінні метали")
 
@@ -166,17 +167,17 @@ else:
         value_name="Price"
     )
 
-  chart_df = chart_df.dropna(subset=["Price"])
+    chart_df = chart_df.dropna(subset=["Price"])
 
-# Виключення аномальних значень Gold з графіка
-chart_df.loc[
-    (chart_df["Metal"] == "Gold") &
-    (chart_df["Price"] > 10000),
-    "Price"
-] = None
+    # Виключення аномальних значень Gold з графіка
+    chart_df.loc[
+        (chart_df["Metal"] == "Gold") &
+        (chart_df["Price"] > 10000),
+        "Price"
+    ] = None
 
-    if chart_df.empty:
-        st.warning("За обраний період немає даних.")
+    if chart_df["Price"].notna().sum() == 0:
+        st.warning("За обраний період немає коректних даних.")
 
     else:
         fig = px.line(
@@ -202,6 +203,7 @@ chart_df.loc[
             fig,
             use_container_width=True
         )
+
 
 
 # Таблиця попередніх цін
