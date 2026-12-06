@@ -7,3 +7,4 @@ yfinance
 firebase-admin
 streamlit
 plotly
+pypdf
