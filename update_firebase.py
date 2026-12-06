@@ -5,13 +5,16 @@
 # ============================================================
 
 import os
+import re
 import json
 import requests
 import pandas as pd
 import yfinance as yf
 import firebase_admin
 
+from io import BytesIO
 from datetime import date, timedelta
+from pypdf import PdfReader
 from firebase_admin import credentials, db
 
 
@@ -43,32 +46,28 @@ metadata_ref = db.reference("metadata")
 end_date = date.today()
 start_date = end_date - timedelta(days=30)
 
-start_str = start_date.strftime("%d-%m-%Y")
-end_str = end_date.strftime("%d-%m-%Y")
-
-print(f"Період завантаження: {start_str} - {end_str}")
+print(
+    f"Період завантаження: "
+    f"{start_date} - {end_date}"
+)
 
 
 # ============================================================
 # 3. НАЛАШТУВАННЯ ДЖЕРЕЛ ДАНИХ
 # ============================================================
 
-JM_URL = (
-    "https://matthey.com/products-and-markets/"
-    "pgms-and-circularity/pgm-management"
-    "?p_p_id=jm_metal_price_portlet_JmMetalPricePortlet"
-    "&p_p_lifecycle=2&p_p_state=normal"
-    "&p_p_mode=view&p_p_cacheability=cacheLevelPage"
-)
-
 KITCO_API = "https://www.kitco.com/api/proxy-historical-data"
 
-JM_METALS = {
-    "Platinum": "Pt",
-    "Palladium": "Pd",
-    "Rhodium": "Rh",
-    "Iridium": "Ir",
-    "Ruthenium": "Ru"
+UMICORE_PDF_URL = (
+    "https://pmm.umicore.com/api/chart/export/pdf/"
+)
+
+UMICORE_METALS = {
+    "Platinum": "PT",
+    "Palladium": "PD",
+    "Rhodium": "RH",
+    "Iridium": "IR",
+    "Ruthenium": "RU"
 }
 
 KITCO_METALS = {
@@ -104,97 +103,124 @@ def to_number(value):
         return None
 
     return pd.to_numeric(
-        str(value).replace(",", ""),
+        str(value).replace(",", "").replace("$", "").strip(),
         errors="coerce"
     )
 
 
 # ============================================================
-# 5. ЗАВАНТАЖЕННЯ ДАНИХ JOHNSON MATTHEY
+# 5. ЗАВАНТАЖЕННЯ ДАНИХ UMICORE
 # ============================================================
 
+def download_umicore_metals(start_date, end_date):
 
-def download_jm_metals(start_date, end_date):
+    print("Завантаження даних Umicore...")
 
-    print("Завантаження даних Johnson Matthey...")
+    records = []
 
-    response = requests.post(
-        JM_URL,
-        data={
-            "startDate": start_date,
-            "endDate": end_date,
-            "interval": "daily",
-            "metals": ",".join(JM_METALS.values())
-        },
-        headers={
-            "User-Agent": "Mozilla/5.0"
-        },
-        timeout=60
+    for metal, code in UMICORE_METALS.items():
+
+        print(f"Завантаження {metal}...")
+
+        url = (
+            f"{UMICORE_PDF_URL}"
+            f"{code}/"
+            f"{start_date.isoformat()}/"
+            f"{end_date.isoformat()}/"
+            f"AMUS/"
+        )
+
+        response = requests.get(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/pdf"
+            },
+            timeout=60
+        )
+
+        response.raise_for_status()
+
+        if not response.content.startswith(b"%PDF"):
+            raise ValueError(
+                f"Umicore не повернув PDF для {metal}."
+            )
+
+        reader = PdfReader(BytesIO(response.content))
+
+        pdf_text = "\n".join(
+            page.extract_text() or ""
+            for page in reader.pages
+        )
+
+        # Знаходимо дати та відповідні ціни у PDF.
+        matches = re.findall(
+            r"(\d{4}-\d{2}-\d{2})\s+([\d,]+\.\d+)",
+            pdf_text
+        )
+
+        if not matches:
+            print(
+                f"ПОПЕРЕДЖЕННЯ: "
+                f"не знайдено цін для {metal}."
+            )
+            continue
+
+        metal_records = 0
+
+        for date_text, price_text in matches:
+
+            price_date = pd.to_datetime(
+                date_text,
+                errors="coerce"
+            )
+
+            price = to_number(price_text)
+
+            if pd.isna(price_date) or pd.isna(price):
+                continue
+
+            if not (
+                pd.Timestamp(start_date)
+                <= price_date
+                <= pd.Timestamp(end_date)
+            ):
+                continue
+
+            records.append({
+                "Date": price_date,
+                f"{metal}_Umicore": float(price)
+            })
+
+            metal_records += 1
+
+        print(
+            f"{metal}: "
+            f"{metal_records} записів"
+        )
+
+    df = pd.DataFrame(records)
+
+    if df.empty:
+        raise ValueError(
+            "Umicore не повернув історичних цін."
+        )
+
+    # Об'єднуємо записи різних металів за датою.
+    df = (
+        df.groupby("Date", as_index=False)
+        .first()
+        .sort_values("Date")
+        .reset_index(drop=True)
     )
-
-    response.raise_for_status()
-
-    # Діагностична інформація
-    print("Johnson Matthey status:", response.status_code)
 
     print(
-        "Johnson Matthey content-type:",
-        response.headers.get("Content-Type")
+        "Umicore:",
+        len(df),
+        "дат"
     )
-
-    print(
-        "Johnson Matthey response:",
-        repr(response.text[:1000])
-    )
-
-    try:
-        result = response.json()
-
-    except ValueError:
-        raise ValueError(
-            "Johnson Matthey повернув не JSON. "
-            "Перевірте діагностичну інформацію вище."
-        )
-
-    if not isinstance(result, dict) or "url" not in result:
-        raise ValueError(
-            "У відповіді Johnson Matthey немає посилання на CSV."
-        )
-
-    csv_url = result["url"]
-
-    df = pd.read_csv(csv_url, header=1)
-
-    if "Date" not in df.columns:
-        raise ValueError(
-            "У файлі Johnson Matthey відсутня колонка Date."
-        )
-
-    df["Date"] = pd.to_datetime(
-        df["Date"],
-        errors="coerce"
-    )
-
-    df = df.dropna(subset=["Date"])
-
-    for metal in JM_METALS:
-
-        if metal in df.columns:
-            df[metal] = df[metal].apply(to_number)
-
-    df = df.rename(columns={
-        metal: f"{metal}_Matthey"
-        for metal in JM_METALS
-        if metal in df.columns
-    })
-
-    df = df.drop_duplicates(subset=["Date"])
-    df = df.sort_values("Date")
-
-    print("Johnson Matthey:", len(df), "записів")
 
     return df
-
 
 
 # ============================================================
@@ -205,8 +231,8 @@ def download_kitco(start_date, end_date):
 
     print("Завантаження даних Kitco...")
 
-    start = pd.to_datetime(start_date, dayfirst=True)
-    end = pd.to_datetime(end_date, dayfirst=True)
+    start = pd.Timestamp(start_date)
+    end = pd.Timestamp(end_date)
 
     records = []
 
@@ -223,14 +249,7 @@ def download_kitco(start_date, end_date):
 
         response.raise_for_status()
 
-        try:
-            year_data = response.json()
-
-        except ValueError:
-            raise ValueError(
-                "Kitco повернув не JSON: "
-                + response.text[:300]
-            )
+        year_data = response.json()
 
         if not isinstance(year_data, dict):
             raise ValueError(
@@ -240,15 +259,7 @@ def download_kitco(start_date, end_date):
         raw_data = year_data.get("data", [])
 
         if isinstance(raw_data, str):
-
-            try:
-                raw_data = json.loads(raw_data)
-
-            except ValueError:
-                raise ValueError(
-                    "Kitco повернув текст замість списку даних: "
-                    + raw_data[:300]
-                )
+            raw_data = json.loads(raw_data)
 
         if isinstance(raw_data, dict):
 
@@ -257,19 +268,16 @@ def download_kitco(start_date, end_date):
             for key, value in raw_data.items():
 
                 if isinstance(value, dict):
-
                     day_info = value.copy()
                     day_info.setdefault("date", key)
-
                     data_items.append(day_info)
 
         elif isinstance(raw_data, list):
-
             data_items = raw_data
 
         else:
             raise ValueError(
-                f"Невідомий тип даних Kitco: {type(raw_data)}"
+                "Невідомий формат даних Kitco."
             )
 
         for day_info in data_items:
@@ -278,7 +286,10 @@ def download_kitco(start_date, end_date):
                 continue
 
             day = pd.to_datetime(
-                day_info.get("date", day_info.get("Date")),
+                day_info.get(
+                    "date",
+                    day_info.get("Date")
+                ),
                 errors="coerce"
             )
 
@@ -315,8 +326,11 @@ def download_kitco(start_date, end_date):
             "Kitco не повернув даних за вибраний період."
         )
 
-    df = df.drop_duplicates(subset=["Date"])
-    df = df.sort_values("Date")
+    df = (
+        df.drop_duplicates(subset=["Date"], keep="last")
+        .sort_values("Date")
+        .reset_index(drop=True)
+    )
 
     print("Kitco:", len(df), "записів")
 
@@ -327,14 +341,9 @@ def download_kitco(start_date, end_date):
 # 7. ЗАВАНТАЖЕННЯ ДАНИХ YAHOO FINANCE
 # ============================================================
 
-def download_yahoo_metals(start_date, end_date):
+def download_yahoo(tickers, start_date, end_date, source_name):
 
-    print("Завантаження цін металів Yahoo Finance...")
-
-    tickers = {
-        "GC=F": "Gold_Yahoo",
-        "SI=F": "Silver_Yahoo"
-    }
+    print(f"Завантаження даних {source_name}...")
 
     result = []
 
@@ -360,11 +369,21 @@ def download_yahoo_metals(start_date, end_date):
         temp = close.reset_index()
         temp.columns = ["Date", column]
 
+        temp["Date"] = pd.to_datetime(
+            temp["Date"],
+            errors="coerce"
+        ).dt.tz_localize(None)
+
+        temp[column] = pd.to_numeric(
+            temp[column],
+            errors="coerce"
+        )
+
         result.append(temp)
 
     if not result:
         raise ValueError(
-            "Yahoo Finance не повернув ціни металів."
+            f"{source_name} не повернув даних."
         )
 
     df = result[0]
@@ -377,80 +396,17 @@ def download_yahoo_metals(start_date, end_date):
             how="outer"
         )
 
-    df["Date"] = pd.to_datetime(
-        df["Date"]
-    ).dt.tz_localize(None)
-
-    print("Yahoo Finance (метали):", len(df), "записів")
-
-    return df
-
-
-# ============================================================
-# 8. ЗАВАНТАЖЕННЯ ЕКОНОМІЧНИХ ІНДЕКСІВ
-# ============================================================
-
-def download_economic_indices(start_date, end_date):
-
-    print("Завантаження економічних індексів...")
-
-    tickers = {
-        "^GSPC": "SP500",
-        "^FTSE": "FTSE100"
-    }
-
-    result = []
-
-    for ticker, column in tickers.items():
-
-        data = yf.download(
-            ticker,
-            start=start_date,
-            end=end_date + timedelta(days=1),
-            progress=False,
-            auto_adjust=False
-        )
-
-        if data.empty:
-            print("Немає даних для", ticker)
-            continue
-
-        close = data["Close"]
-
-        if isinstance(close, pd.DataFrame):
-            close = close.iloc[:, 0]
-
-        temp = close.reset_index()
-        temp.columns = ["Date", column]
-
-        result.append(temp)
-
-    if not result:
-        raise ValueError(
-            "Не вдалося отримати економічні індекси."
-        )
-
-    df = result[0]
-
-    for temp in result[1:]:
-
-        df = df.merge(
-            temp,
-            on="Date",
-            how="outer"
-        )
-
-    df["Date"] = pd.to_datetime(
-        df["Date"]
-    ).dt.tz_localize(None)
-
-    print("Економічні індекси:", len(df), "записів")
+    print(
+        f"{source_name}:",
+        len(df),
+        "записів"
+    )
 
     return df
 
 
 # ============================================================
-# 9. БЕЗПЕЧНЕ ЗАВАНТАЖЕННЯ ДЖЕРЕЛ
+# 8. ЗАВАНТАЖЕННЯ ДАНИХ З УСІХ ДЖЕРЕЛ
 # ============================================================
 
 print("\nПочаток завантаження даних...\n")
@@ -458,26 +414,32 @@ print("\nПочаток завантаження даних...\n")
 source_frames = []
 successful_sources = []
 
-# Johnson Matthey
+# Umicore — п'ять металів платинової групи.
 
 try:
 
-    df_jm = download_jm_metals(start_str, end_str)
+    df_umicore = download_umicore_metals(
+        start_date,
+        end_date
+    )
 
-    source_frames.append(df_jm)
-    successful_sources.append("Johnson Matthey")
+    source_frames.append(df_umicore)
+    successful_sources.append("Umicore")
 
 except Exception as error:
 
-    print("ПОПЕРЕДЖЕННЯ: Johnson Matthey недоступний.")
+    print("ПОПЕРЕДЖЕННЯ: Umicore недоступний.")
     print("Причина:", error)
 
 
-# Kitco
+# Kitco — золото та срібло.
 
 try:
 
-    df_kitco = download_kitco(start_str, end_str)
+    df_kitco = download_kitco(
+        start_date,
+        end_date
+    )
 
     source_frames.append(df_kitco)
     successful_sources.append("Kitco")
@@ -488,31 +450,44 @@ except Exception as error:
     print("Причина:", error)
 
 
-# Yahoo Finance — метали
+# Yahoo Finance — золото та срібло.
 
 try:
 
-    df_yahoo = download_yahoo_metals(
+    df_yahoo_metals = download_yahoo(
+        {
+            "GC=F": "Gold_Yahoo",
+            "SI=F": "Silver_Yahoo"
+        },
         start_date,
-        end_date
+        end_date,
+        "Yahoo Finance Metals"
     )
 
-    source_frames.append(df_yahoo)
+    source_frames.append(df_yahoo_metals)
     successful_sources.append("Yahoo Finance Metals")
 
 except Exception as error:
 
-    print("ПОПЕРЕДЖЕННЯ: Yahoo Finance (метали) недоступний.")
+    print(
+        "ПОПЕРЕДЖЕННЯ: "
+        "Yahoo Finance (метали) недоступний."
+    )
     print("Причина:", error)
 
 
-# Yahoo Finance — економічні індекси
+# Yahoo Finance — економічні індекси.
 
 try:
 
-    df_indices = download_economic_indices(
+    df_indices = download_yahoo(
+        {
+            "^GSPC": "SP500",
+            "^FTSE": "FTSE100"
+        },
         start_date,
-        end_date
+        end_date,
+        "Yahoo Finance Indices"
     )
 
     source_frames.append(df_indices)
@@ -520,18 +495,22 @@ try:
 
 except Exception as error:
 
-    print("ПОПЕРЕДЖЕННЯ: економічні індекси недоступні.")
+    print(
+        "ПОПЕРЕДЖЕННЯ: "
+        "економічні індекси недоступні."
+    )
     print("Причина:", error)
 
 
 if not source_frames:
     raise RuntimeError(
-        "Не вдалося завантажити дані з жодного джерела."
+        "Не вдалося завантажити дані "
+        "з жодного джерела."
     )
 
 
 # ============================================================
-# 10. ОБ'ЄДНАННЯ ДАНИХ
+# 9. ОБ'ЄДНАННЯ ДАНИХ
 # ============================================================
 
 df_all = source_frames[0].copy()
@@ -549,18 +528,24 @@ df_all["Date"] = pd.to_datetime(
     errors="coerce"
 )
 
-df_all = df_all.dropna(subset=["Date"])
-df_all = df_all.sort_values("Date").reset_index(drop=True)
+df_all = (
+    df_all.dropna(subset=["Date"])
+    .sort_values("Date")
+    .reset_index(drop=True)
+)
 
 
 # ============================================================
-# 11. ФОРМУВАННЯ ЄДИНОЇ ТАБЛИЦІ ПОКАЗНИКІВ
+# 10. ФОРМУВАННЯ ЄДИНОЇ ТАБЛИЦІ ПОКАЗНИКІВ
 # ============================================================
 
 def get_column(df, name):
 
     if name in df.columns:
-        return df[name]
+        return pd.to_numeric(
+            df[name],
+            errors="coerce"
+        )
 
     return pd.Series(
         index=df.index,
@@ -568,7 +553,7 @@ def get_column(df, name):
     )
 
 
-# Золото
+# Золото: Kitco, резервне джерело — Yahoo Finance.
 
 df_all["Gold"] = get_column(
     df_all, "Gold_Kitco"
@@ -577,7 +562,7 @@ df_all["Gold"] = get_column(
 )
 
 
-# Срібло
+# Срібло: Kitco, резервне джерело — Yahoo Finance.
 
 df_all["Silver"] = get_column(
     df_all, "Silver_Kitco"
@@ -586,27 +571,27 @@ df_all["Silver"] = get_column(
 )
 
 
-# Платина та паладій
+# Платина та паладій: Umicore, резервне джерело — Kitco.
 
 for metal in ["Platinum", "Palladium"]:
 
     df_all[metal] = get_column(
-        df_all, f"{metal}_Matthey"
+        df_all, f"{metal}_Umicore"
     ).combine_first(
         get_column(df_all, f"{metal}_Kitco")
     )
 
 
-# Родій, іридій, рутеній
+# Родій, іридій та рутеній: Umicore.
 
 for metal in ["Rhodium", "Iridium", "Ruthenium"]:
 
     df_all[metal] = get_column(
-        df_all, f"{metal}_Matthey"
+        df_all, f"{metal}_Umicore"
     )
 
 
-# Перевірка показників
+# Перевірка наявності всіх показників.
 
 for indicator in INDICATORS:
 
@@ -623,13 +608,16 @@ df_final["Date"] = df_final["Date"].dt.strftime(
 )
 
 print("\nОб'єднані дані:")
-print(df_final.tail())
+print(df_final.tail(10))
 
-print("\nКількість завантажених записів:", len(df_final))
+print(
+    "\nКількість завантажених записів:",
+    len(df_final)
+)
 
 
 # ============================================================
-# 12. ОНОВЛЕННЯ ІСТОРИЧНИХ ДАНИХ FIREBASE
+# 11. ОНОВЛЕННЯ ІСТОРИЧНИХ ДАНИХ FIREBASE
 # ============================================================
 
 print("\nОновлення історичних даних Firebase...")
@@ -661,7 +649,7 @@ print("Оновлено дат:", updated_records)
 
 
 # ============================================================
-# 13. ОНОВЛЕННЯ ПОТОЧНИХ ЦІН
+# 12. ОНОВЛЕННЯ ПОТОЧНИХ ЦІН
 # ============================================================
 
 print("\nОновлення поточних цін...")
@@ -689,7 +677,7 @@ print("Поточні ціни оновлено.")
 
 
 # ============================================================
-# 14. ОНОВЛЕННЯ МЕТАДАНИХ
+# 13. ОНОВЛЕННЯ МЕТАДАНИХ
 # ============================================================
 
 metadata_ref.update({
@@ -697,12 +685,14 @@ metadata_ref.update({
     "indicators": INDICATORS,
     "indicators_count": len(INDICATORS),
     "last_update_records": updated_records,
-    "data_sources": successful_sources
+    "data_sources": successful_sources,
+    "pgm_price_source": "Umicore",
+    "price_unit": "USD per troy ounce"
 })
 
 
 # ============================================================
-# 15. ПЕРЕВІРКА РЕЗУЛЬТАТУ
+# 14. ПЕРЕВІРКА РЕЗУЛЬТАТУ
 # ============================================================
 
 print("\nПеревірка Firebase:")
